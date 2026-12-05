@@ -66,6 +66,21 @@ def test_advanced_search_exclusion_boxes(monkeypatch):
         assert err and old in err["errors"]
 
 
+@pytest.mark.parametrize("page,first,club_id,club_name", [
+    # A Premier League search (competition=GB1, age 22), 2026-12-05: the column is "Club / Competition".
+    ("advanced_search_club_competition.html", "Adam Wharton", 873, "Crystal Palace"),
+    # A nationality search (Norway), 2026-12-05: the column is "Club".
+    ("advanced_search_club.html", "Erling Haaland", 281, "Manchester City"),
+])
+def test_advanced_search_rows_carry_the_club(monkeypatch, page, first, club_id, club_name):
+    from transfermarkt import search
+    monkeypatch.setattr(search, "post_page", lambda path, body, params=None: fixture(page))
+    out = search.search_advanced(page=1)
+    assert out["players"][0]["player"]["name"] == first
+    assert out["players"][0]["club"]["id"] == club_id and out["players"][0]["club"]["name"] == club_name
+    assert all(row["club"] for row in out["players"])
+
+
 # ---- endpoints over fixtures ------------------------------------------------------------------
 
 @pytest.fixture

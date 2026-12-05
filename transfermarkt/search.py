@@ -178,6 +178,10 @@ def _advanced_row(row):
     player = P.player_ref(row.get("Player"))
     if not player:
         return None
+    # The club's column is "Club", or "Club / Competition" (club and league)
+    # when the search is filtered by a competition (2026-12-05: every row of a
+    # Premier League search answered club null).
+    club = next((row[k] for k in row if k.lower().startswith("club")), None)
     nt = next((row[k] for k in row if k.lower().startswith("national player")), None)
     nt_club = P.club_ref(nt) if nt is not None else None
     if nt_club and nt is not None:
@@ -190,7 +194,7 @@ def _advanced_row(row):
         "date_of_birth": P.date_and_age(P.text(next((row[k] for k in row if k.startswith("Date of birth")), None)))[0],
         "age": P.date_and_age(P.text(next((row[k] for k in row if k.startswith("Date of birth")), None)))[1],
         "nationalities": P.flags(row.get("Nat.")),
-        "club": P.club_ref(row.get("Club")),
+        "club": P.club_ref(club),
         "height_m": P.height_m(P.text(row.get("Height"))),
         "national_team": nt_club,
         "caps": P.to_int(P.text(row.get(caps_key))) if caps_key else None,
