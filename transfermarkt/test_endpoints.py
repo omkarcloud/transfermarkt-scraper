@@ -51,6 +51,21 @@ def test_advanced_schema_lists_and_ranges():
     assert err and "min_age" in err["errors"]
 
 
+def test_advanced_search_exclusion_boxes(monkeypatch):
+    # The form's "leihen" and "trans_id" boxes EXCLUDE players: on loan, with a new contract.
+    from transfermarkt import search
+    sent = {}
+    monkeypatch.setattr(search, "post_page", lambda path, body, params=None: sent.setdefault("body", dict(body)) and "<html></html>")
+    data, err = load_query(schemas.AdvancedSearchSchema, {"competition": "GB1", "exclude_loaned": "true",
+                                                          "exclude_new_contract": "true"})
+    assert err is None
+    search.search_advanced(**data)
+    assert sent["body"]["Detailsuche[leihen]"] == "1" and sent["body"]["Detailsuche[trans_id]"] == "1"
+    for old in ("is_on_loan", "has_transfer_this_season"):
+        _, err = load_query(schemas.AdvancedSearchSchema, {old: "true"})
+        assert err and old in err["errors"]
+
+
 # ---- endpoints over fixtures ------------------------------------------------------------------
 
 @pytest.fixture
@@ -119,6 +134,66 @@ def test_player_profile(offline):
     assert out["agent"]["name"] == "Rafaela Pimenta" and out["agent"]["is_verified"] is True
     assert out["status"] == "active" and out["is_retired"] is False
     assert [s["name"] for s in out["social_links"]] == ["Twitter", "Facebook", "Instagram"]
+
+
+def _profile_from(monkeypatch, tmapi_fixture, page_fixture):
+    """get_profile over one tmapi player payload and one profile page (real, captured 2026-12-04)."""
+    player = fixture(tmapi_fixture)["data"]
+    original = players.get_api
+    monkeypatch.setattr(players, "get_api", lambda path, params=None: player if path.startswith("/player/") else original(path, params))
+    monkeypatch.setattr(players, "get_page", lambda path, params=None, expect=None: fixture(page_fixture))
+    return players.get_profile(player["id"])
+
+
+def test_player_profile_reads_the_current_clubs_league_from_the_page(offline):
+    out = players.get_profile("418560")
+    assert out["current_competition"] == {
+        "id": "GB1", "name": "Premier League",
+        "link": "https://www.transfermarkt.com/premier-league/startseite/wettbewerb/GB1",
+        "logo": out["current_competition"]["logo"], "tier": "First Tier"}
+    assert "gb1.png" in out["current_competition"]["logo"]
+
+
+def test_player_agent_comes_from_the_page_when_tmapi_sends_only_its_id(offline, monkeypatch):
+    # Since 2026-12 tmapi's player record carries `consultantAgencyId` and no `consultantAgency`.
+    out = _profile_from(monkeypatch, "tmapi_player_agency_id_only.json", "player_profile.html")
+    assert out["agent"] == {"id": 282, "name": "Rafaela Pimenta",
+                            "link": "https://www.transfermarkt.com/rafaela-pimenta/beraterfirma/berater/282",
+                            "is_verified": True}
+
+
+def test_page_agent_reads_the_whole_name_of_a_long_agency():
+    # Bukayo Saka's "Player agent" cell, 2026-12-05: the text is cut, the span's title is whole.
+    from transfermarkt import parsers as P
+    cell = P.soup(
+        '<span class="info-table__content info-table__content--bold info-table__content--flex">'
+        '<a href="/elite-project-group-limited/beraterfirma/berater/5620"><span class="cp" title="Elite Project Group Ltd">'
+        'Elite Project Group ...</span></a> <img src="verified_premium_minified.png" alt="verified" title="verified"></span>'
+    ).select_one("span.info-table__content")
+    assert players._page_agent(cell) == {
+        "id": 5620, "name": "Elite Project Group Ltd",
+        "link": "https://www.transfermarkt.com/elite-project-group-limited/beraterfirma/berater/5620",
+        "is_verified": True}
+
+
+def test_loanee_keeps_the_lending_clubs_contract_with_that_club(offline, monkeypatch):
+    out = _profile_from(monkeypatch, "tmapi_player_loanee.json", "player_profile_loanee.html")
+    assert out["name"] == "Alejandro Garnacho" and out["current_club"]["id"] == 405
+    assert out["contract_until"] == "2027-06-30"              # the loan's end at Aston Villa
+    assert out["on_loan_from"]["id"] == 631 and out["on_loan_from"]["name"] == "Chelsea FC"
+    assert out["on_loan_from"]["contract_until"] == "2032-06-30"   # "Contract there expires"
+    assert "loan_contract_until" not in out
+    assert out["contract_option"] == "Obligation to buy with conditions"
+    assert out["agent"]["name"] == "#LEADERS" and out["agent"]["id"] == 6931 and out["agent"]["is_verified"] is True
+    assert out["current_competition"]["id"] == "GB1"
+
+
+def test_deceased_player_is_not_active_and_has_no_current_club(offline, monkeypatch):
+    out = _profile_from(monkeypatch, "tmapi_player_deceased.json", "player_profile_deceased.html")
+    assert out["name"] == "Diego Maradona" and out["date_of_death"] == "2020-11-25"
+    assert out["status"] == "deceased" and out["is_retired"] is True
+    assert out["current_club"] is None and out["current_competition"] is None   # filed under "---" (4023)
+    assert out["agent"] is None
 
 
 def test_player_stats_and_log(offline):

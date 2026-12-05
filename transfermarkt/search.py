@@ -250,10 +250,12 @@ def search_advanced(page=1, **filters):
     min_caps, max_caps = f.get("min_caps") or 0, f.get("max_caps") or 300
     set_("Detailsuche[minNmSpiele]", str(min_caps)); set_("Detailsuche[maxNmSpiele]", str(max_caps))
     set_("Detailsuche[nm_spiele]", f"{min_caps};{max_caps}")
-    set_("Detailsuche[trans_id]", "1" if f.get("has_transfer_this_season") else "0")
+    # trans_id / leihen are the form's "exclude players with a new contract" and
+    # "exclude loaned players" boxes (schemas.AdvancedSearchSchema).
+    set_("Detailsuche[trans_id]", "1" if f.get("exclude_new_contract") else "0")
     set_("Detailsuche[aktiv]", "1" if f.get("is_active") else "0")
     set_("Detailsuche[vereinslos]", "1" if f.get("is_free_agent") else "0")
-    set_("Detailsuche[leihen]", "1" if f.get("is_on_loan") else "0")
+    set_("Detailsuche[leihen]", "1" if f.get("exclude_loaned") else "0")
     body = list(form.items())
     for value in f.get("position_groups") or []:   # multi-select; "Exclude position" is only its placeholder
         body.append(("Detailsuche[position][]", refs.POSITION_GROUPS[value]))

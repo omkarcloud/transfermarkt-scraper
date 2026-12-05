@@ -173,8 +173,13 @@ class AdvancedSearchSchema(BaseSchema):
     contract_expires = CommaListField(upper=False)
     is_active = Flag()
     is_free_agent = Flag()
-    is_on_loan = Flag()
-    has_transfer_this_season = Flag()
+    # The site's form offers these two only as exclusions ("Exclude loaned
+    # players", "Spieler mit neuem Vertrag ausschließen"): there is no "only
+    # players on loan" filter. Probes 2026-12-04: Premier League age 22, 43 → 40
+    # players, Garnacho (on loan) gone; Premier League contracts ending 2027,
+    # 98 → 97.
+    exclude_loaned = Flag()
+    exclude_new_contract = Flag()
     page = PageField(max_page=200)
 
     @validates_schema

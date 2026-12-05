@@ -24,7 +24,9 @@ from .fetch import get_api, get_ceapi, get_page, run_parallel, TransfermarktNotF
 
 MATCH_LOG_PAGE_SIZE = 50
 # Placeholder "clubs" the site files players under when they have none.
-SPECIAL_CLUBS = {"123": "retired", "515": "without_club", "75": "unknown"}
+# 4023 ("---") is where it files players who have died (Maradona, Cruyff:
+# 2026-12-04); their status comes from the date of death, not from the club.
+SPECIAL_CLUBS = {"123": "retired", "515": "without_club", "75": "unknown", "4023": "placeholder"}
 INJURIES_PAGE_SIZE = 15   # the site's page size on the injuries tab
 
 
@@ -40,10 +42,11 @@ def _player_path(pid, tab):
 
 def _header_extras(doc):
     """Bits only the HTML hero/info table carry: shirt number, caps/goals,
-    national team, loan info, retirement, social links, notes, youth clubs."""
+    national team, loan info, retirement, social links, notes, youth clubs,
+    the current club's league and the player agent."""
     hero = P.data_header(doc)
     info = P.info_table(doc)
-    out = {}
+    out = {"league": _header_league(doc, hero), "agent": _page_agent(info.get("Player agent") or hero.get("Agent"))}
     number = doc.select_one(".data-header__shirt-number")
     out["shirt_number"] = P.to_int(P.text(number)) if number is not None else None
 
@@ -92,8 +95,61 @@ def _header_extras(doc):
     return out
 
 
-def _status(assignments, extras):
-    """active | retired | without_club from the current club assignment."""
+def _header_league(doc, hero):
+    """The current club's league as the profile hero shows it next to the
+    club (`Premier League`, `League level: First Tier`) -> {id, name, link,
+    logo, tier}; None for a player without a club."""
+    league_a = doc.select_one(".data-header__club-info .data-header__league a[href*='wettbewerb/']")
+    if league_a is None:
+        return None
+    league = P.competition_ref(league_a)
+    if league is None:
+        return None
+    tier = hero.get("League level")
+    league["tier"] = P.text(tier) if tier is not None else None
+    return league
+
+
+def _page_agent(cell):
+    """The info table's "Player agent" row -> {id, name, link, is_verified}.
+    An agency with a page links to /<slug>/beraterfirma/berater/<id> and
+    carries a "verified" badge when Transfermarkt verified it; family members
+    ("Relatives") are plain text."""
+    if cell is None:
+        return None
+    # A long agency name is cut on the page ("Elite Project Group ...") and
+    # whole in the title of the span around it ("Elite Project Group Ltd").
+    titled = cell.select_one("a [title]")
+    name = (P.clean(titled.get("title")) if titled is not None else None) or P.text(cell)
+    if not name:
+        return None
+    a = cell.select_one("a[href*='/berater/']")
+    href = a.get("href") if a is not None else None
+    return {"id": P.id_in(href, "agent"), "name": name, "link": P.link(href),
+            "is_verified": cell.select_one("img[alt='verified'], img[title='verified']") is not None}
+
+
+def _agent(attrs, from_page):
+    """tmapi's consultantAgency when it sends one, else the profile page's
+    row. Since 2026-12 tmapi sends only `consultantAgencyId` (Haaland 282,
+    Messi 1207), so the page is the source; the id fills a plain-text
+    agent's missing link id."""
+    agency = attrs.get("consultantAgency") or {}
+    if agency.get("id"):
+        return {"id": agency.get("id"), "name": agency.get("name"),
+                "link": P.link(agency.get("relativeUrl")),
+                "is_verified": agency.get("verificationStatus") == "verified"}
+    if from_page is None:
+        return None
+    agency_id = attrs.get("consultantAgencyId")
+    return {**from_page, "id": from_page["id"] or (int(agency_id) if agency_id else None)}
+
+
+def _status(assignments, extras, died=None):
+    """deceased | active | retired | without_club, from the date of death and
+    the current club assignment."""
+    if died:
+        return "deceased"
     for a in assignments:
         if a.get("type") == "current":
             special = SPECIAL_CLUBS.get(str(a.get("clubId")))
@@ -115,7 +171,6 @@ def get_profile(player):
     birth = api.get("birthPlaceDetails") or {}
     attrs = api.get("attributes") or {}
     nat = api.get("nationalityDetails") or {}
-    agency = attrs.get("consultantAgency") or {}
     assignments = api.get("clubAssignments") or []
     club_ids = [a.get("clubId") for a in assignments] + [api.get("lastClubId")]
     club_refs = lookup.clubs([c for c in club_ids if c not in (None, 0, "0")])
@@ -136,6 +191,9 @@ def get_profile(player):
     last_extension = (f"{renewal['year']:04d}-{renewal['month']:02d}-{renewal['day']:02d}"
                       if renewal.get("year") else None)
     side = [refs.position(attrs.get("firstSidePositionId")), refs.position(attrs.get("secondSidePositionId"))]
+    current = assignment("current")
+    status = _status(assignments, extras, life.get("dateOfDeath"))
+    loan = extras["on_loan_from"]
     out = {
         "id": int(api["id"]),
         "name": api.get("name"),
@@ -155,22 +213,22 @@ def get_profile(player):
         "position_group": attrs.get("positionGroupName") or None,
         "side_positions": [s for s in side if s],
         "shirt_number": extras["shirt_number"],
-        "current_club": assignment("current"),
-        "on_loan_from": extras["on_loan_from"],
-        "loan_contract_until": extras["loan_contract_until"],
+        "current_club": current,
+        "current_competition": extras["league"] if current else None,
+        # "Contract there expires": the contract with the club that lent him out
+        # (Garnacho: 2032 at Chelsea; his `contract_until` 2027 is the loan's end).
+        "on_loan_from": {**loan, "contract_until": extras["loan_contract_until"]} if loan else None,
         "national_team": extras["national_team"] or assignment("nationalTeam"),
         "caps": extras["caps"],
         "international_goals": extras["international_goals"],
         "contract_until": attrs.get("contractUntil") or None,
         "contract_option": (refs.lookup("contracts", attrs.get("contractOptionId")) or {}).get("name"),
         "last_contract_extension": last_extension,
-        "status": _status(assignments, extras),
-        "is_retired": bool(extras["retired_since"]) or _status(assignments, extras) == "retired",
+        "status": status,
+        "is_retired": bool(extras["retired_since"]) or status in ("retired", "deceased"),
         "retired_since": extras["retired_since"],
         "market_value": P.api_market_value(api.get("marketValueDetails")),
-        "agent": {"id": agency.get("id"), "name": agency.get("name"),
-                  "link": P.link(agency.get("relativeUrl")),
-                  "is_verified": agency.get("verificationStatus") == "verified"} if agency.get("id") else None,
+        "agent": _agent(attrs, extras["agent"]),
         "outfitter": (attrs.get("outfitter") or {}).get("name"),
         "youth_clubs": attrs.get("formerClubsNote") or extras["youth_clubs"],
         "social_links": extras["social_links"],
